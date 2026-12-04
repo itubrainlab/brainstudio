@@ -60,6 +60,7 @@ def recording_info(rec, step: dict) -> dict:
            "streams": [dict(s) for s in (rec.streams or [])]}
     if rec.gaze is not None:
         out["screen"] = list(rec.gaze.screen_size)
+        out["gaze_rate"] = float(rec.gaze.sfreq) if rec.gaze.sfreq else None  # stated
         out["tracker_fixations"] = all(c[3:] in rec.gaze.extra
                                        for c in C.TRACKER_FIXATION_COLUMNS)
     out["gaze_upsampled"] = "gaze upsampled to" in (rec.description or "")
@@ -80,17 +81,27 @@ def recording_info(rec, step: dict) -> dict:
             if ev is not None:
                 item["events"] = str(ev.relative_to(root))
             if r.gaze:
-                eye = Path(r.gaze[0])
+                eye = Path(C.preferred_gaze_file(r.gaze))  # the file the app uses
                 meta = json.loads(eye.with_name(eye.name.replace(".tsv.gz", ".json")
                                                 .replace(".tsv", ".json"))
                                   .read_text(encoding="utf-8"))
                 cols = meta.get("Columns", [])
                 m = C.gaze_columns([c.lower() for c in cols], len(cols))
                 item["eye"] = str(eye.relative_to(root))
-                for role in ("x", "y", "pupil", "valid"):
+                for role in ("x", "y", "valid"):
                     if m.get(role):
                         item[role] = cols[m[role][0]]
-                item["time"] = next((c for c in cols if c.lower() == "onset"), None)
+                if m.get("pupil"):  # both eyes' pupils are averaged
+                    item["pupil"] = [cols[i] for i in m["pupil"]]
+                item["time"] = C.time_column(cols)  # as the app: its units → seconds
+                if item["time"]:
+                    head = pd.read_csv(eye, sep="\t", header=None, names=cols, nrows=2000,
+                                       na_values=["n/a"], usecols=[item["time"]])
+                    rate = meta.get("SamplingFrequency")
+                    item["time_scale"] = C.time_scale(
+                        meta, item["time"], pd.to_numeric(head[item["time"]], errors="coerce")
+                        .dropna().to_numpy(float), float(rate) if rate not in (None, "n/a")
+                        else None)
                 own = {"ch_" + c.lower(): c for c in cols}
                 if all(c in own for c in C.TRACKER_FIXATION_COLUMNS):
                     item["tracker"] = [own[c] for c in C.TRACKER_FIXATION_COLUMNS]

@@ -295,7 +295,12 @@ def gaze_table(times, data, labels, screen=(1920, 1080), label="gaze", sfreq=Non
     def col(idx):
         with np.errstate(all="ignore"):
             return None if not idx else np.nanmean(data[:, idx], axis=1)
-    x, y, pupil = col(m["x"]), col(m["y"]), col(m.get("pupil"))
+    x, y = col(m["x"]), col(m["y"])
+    pupil = None
+    if m.get("pupil"):  # both eyes' pupils: a lost eye's 0 is missing, not a value
+        with np.errstate(all="ignore"):
+            p = data[:, m["pupil"]]
+            pupil = np.nanmean(np.where(p > 0, p, np.nan), axis=1)
     lost = ~np.isfinite(x) | ~np.isfinite(y) | ((x == 0) & (y == 0))
     if m.get("valid"):
         flag = data[:, m["valid"][0]]
@@ -787,6 +792,28 @@ def bids_events(path) -> pd.DataFrame:
     return out[np.isfinite(out["onset"])].reset_index(drop=True)
 
 
+def time_column(labels) -> str | None:
+    """An eye-tracking file's timestamp column: onset, timestamp, time or eye_timestamp."""
+    return next((c for name in ("onset", "timestamp", "time", "eye_timestamp")
+                 for c in labels if str(c).lower() == name), None)
+
+
+def time_scale(meta: dict, tcol: str, ts, sfreq) -> float:
+    """Seconds per timestamp unit: from the column's Units, else from the sampling rate
+    (the power of ten that makes the median step one sample)."""
+    about = meta.get(tcol) if isinstance(meta.get(tcol), dict) else {}
+    units = str(about.get("Units", about.get("units", ""))).lower()
+    known = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
+    if units in known:
+        return known[units]
+    ts = np.asarray(ts, float)
+    if sfreq and len(ts) > 1 and np.median(np.diff(ts)) > 0:
+        if sfreq < 1:  # a sample period (s) written as the rate
+            sfreq = 1 / sfreq
+        return 10.0 ** round(np.log10((1.0 / sfreq) / np.median(np.diff(ts))))
+    return 1.0
+
+
 def read_bids_eyetrack(path, eeg_meta=None, screen=None):
     """Gaze and messages of a BIDS eye-tracking file (``*_physio.tsv.gz`` + JSON, on the
     EEG's time base via ``StartTime``)."""
@@ -799,18 +826,11 @@ def read_bids_eyetrack(path, eeg_meta=None, screen=None):
         None, "n/a") else None
     start = float(meta.get("StartTime", 0.0) or 0.0)
     labels = [str(c) for c in df.columns]
-    tcol = next((c for name in ("onset", "timestamp", "time", "eye_timestamp")
-                 for c in labels if c.lower() == name), None)
+    tcol = time_column(labels)
     ts = df[tcol].to_numpy(float) if tcol else None
     scale = 1.0
     if ts is not None:
-        about = meta.get(tcol) if isinstance(meta.get(tcol), dict) else {}
-        units = str(about.get("Units", about.get("units", ""))).lower()
-        known = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
-        if units in known:
-            scale = known[units]
-        elif sfreq and len(ts) > 1 and np.median(np.diff(ts)) > 0:
-            scale = 10.0 ** round(np.log10((1.0 / sfreq) / np.median(np.diff(ts))))
+        scale = time_scale(meta, tcol, ts, sfreq)
         times = (ts - ts[0]) * scale + start
     elif sfreq:
         if sfreq < 1:  # a sample period (s) written as the rate
@@ -844,6 +864,19 @@ def read_bids_eyetrack(path, eeg_meta=None, screen=None):
                                    "duration": np.nan_to_num(dur * (scale if ts is not None
                                                                     else 1.0))[keep]})
     return gaze, events
+
+
+def preferred_gaze_file(paths):
+    """The eye-tracking file whose gaze a run uses: one with the tracker's own fixation
+    channels (both eyes, Gazepoint FPOG…), else the first eye (``eye1``), else the
+    first file."""
+    paths = list(paths)
+
+    def score(p):
+        cols = {str(c).lower() for c in sidecar(p).get("Columns", [])}
+        own = {c[3:] for c in TRACKER_FIXATION_COLUMNS} <= cols
+        return (2 if own else 1 if "eye1" in Path(p).name else 0)
+    return max(paths, key=score) if paths else None
 
 
 def read_bids_run(root, run, screen=None):
@@ -900,12 +933,12 @@ def read_bids_run(root, run, screen=None):
                                       "channels)" if n else "none (names do not match the "
                                       "10-05 template: use Montage)")
         gaze = gaze_from_raw(raw, screen or (1920, 1080))
-    messages = []
+    messages, use = [], preferred_gaze_file(run.gaze)
     for gp in run.gaze:
         g, ev = read_bids_eyetrack(gp, {k: v for k, v in eeg_meta.items()
                                         if k.startswith("Screen")}, screen)
         messages.append(ev)
-        if gaze is None or "eye1" in gp.name:
+        if gp == use:
             gaze = g
     messages = [m for m in messages if len(m)]
     if messages:  # events.tsv is the reference: tracker messages add only other events
@@ -1306,8 +1339,9 @@ def scan_bids(root) -> list[BidsRun]:
             return False
         meta = sidecar(p)
         kind = str(meta.get("PhysioType") or meta.get("Type") or "").lower()
-        if kind:  # eyetrack (BEP020), gaze (an LSL stream's type), videostream, ...
+        if kind and kind != "generic":  # eyetrack (BEP020), gaze (LSL), videostream, ...
             return kind in ("eyetrack", "eyetracking", "eye", "gaze")
+        # untyped or "generic" (e.g. a Gazepoint's own columns): by name and columns
         rec = p.name.split("_recording-")[-1].split("_")[0].lower() if "_recording-" in \
             p.name else ""
         cols = [str(c).lower() for c in meta.get("Columns", [])]

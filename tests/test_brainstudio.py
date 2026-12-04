@@ -846,7 +846,7 @@ def test_exported_script_repeats_the_erp(tmp_path):
                                                  "n_subjects": 2})
     path.write_text(code, encoding="utf-8")
     body = code.split('"""', 2)[2]
-    assert "brainstudio" not in body and len(code.splitlines()) < 260
+    assert "brainstudio" not in body and len(code.splitlines()) < 270
     saved = {k: v for k, v in sys.modules.items() if k.split(".")[0] == "brainstudio"}
     for k in saved:  # the script must not need brainstudio
         sys.modules[k] = None
@@ -1152,3 +1152,31 @@ def test_preprocessing_per_subject_matches_the_exported_script(tmp_path):
         g = {}
         exec(compile(code, "exported", "exec"), g)
         assert np.allclose(g["data"].get_data(), clean.get_data(), rtol=0, atol=1e-12), ref
+
+
+def test_gaze_file_choice_pupils_and_timestamps(tmp_path):
+    """A run with per-eye files and the tracker's own file uses the tracker's (its
+    fixation channels); "generic" files count when their columns are gaze; a lost eye's
+    pupil of 0 is missing, not averaged in; timestamp units come from the rate."""
+    import json
+    beh = tmp_path / "sub-01" / "beh"
+    beh.mkdir(parents=True)
+    files = {"eye1": ("eyetrack", ["timestamp", "x_coordinate", "y_coordinate"]),
+             "gaze": ("generic", ["timestamp", "BPOGX", "BPOGY", "BPOGV", "FPOGX", "FPOGY",
+                                  "FPOGD", "FPOGID", "FPOGV", "LPMM", "RPMM"]),
+             "screen": ("generic", ["timestamp", "frame"])}
+    for name, (kind, cols) in files.items():
+        p = beh / f"sub-01_task-x_recording-{name}_physio.json"
+        p.write_text(json.dumps({"PhysioType": kind, "Columns": cols,
+                                 "SamplingFrequency": 100.0}), encoding="utf-8")
+    paths = [beh / f"sub-01_task-x_recording-{n}_physio.tsv.gz" for n in files]
+    assert C.preferred_gaze_file(paths[:2]).name.startswith("sub-01_task-x_recording-gaze")
+    assert C.preferred_gaze_file([paths[0]]) == paths[0]
+    ts = 1000.0 + np.arange(10) * 10.0  # ms at 100 Hz
+    assert C.time_scale({}, "timestamp", ts, 100.0) == 1e-3
+    assert C.time_scale({"timestamp": {"Units": "s"}}, "timestamp", ts, 100.0) == 1.0
+    assert C.time_column(["TIMESTAMP", "x"]) == "TIMESTAMP"
+    data = np.array([[0.5, 0.5, 3.0, 0.0], [0.5, 0.5, 3.0, 4.0]] * 10)
+    g = C.gaze_table(np.arange(20) / 100, data, ["bpogx", "bpogy", "lpmm", "rpmm"],
+                     (100, 100))
+    assert np.allclose(g["pupil"], [3.0, 3.5] * 10)  # the lost eye's 0 left out

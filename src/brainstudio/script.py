@@ -353,7 +353,8 @@ def _loading(recipe: dict) -> tuple[list[str], set]:
               "        g = pd.read_csv(eye, sep='\\t', header=None, names=meta['Columns'], "
               "na_values='n/a').apply(pd.to_numeric, errors='coerce')",
               "        start = meta.get('StartTime') or 0",
-              "        t = (g[run['time']] - g[run['time']].iloc[0] + start if run.get('time')",
+              "        t = ((g[run['time']] - g[run['time']].iloc[0]) * run.get('time_scale', 1)"
+              " + start if run.get('time')",
               "             else start + np.arange(len(g)) / meta['SamplingFrequency'])",
               "        lost = (g[run['x']] == 0) & (g[run['y']] == 0)",
               "        if run.get('valid'):",
@@ -361,7 +362,8 @@ def _loading(recipe: dict) -> tuple[list[str], set]:
               "        gaze = pd.DataFrame({'t': t, 'x': g[run['x']].where(~lost),",
               "                             'y': g[run['y']].where(~lost)})",
               "        if run.get('pupil'):",
-              "            gaze['pupil'] = g[run['pupil']].where(~lost & (g[run['pupil']] > 0))",
+              "            gaze['pupil'] = g[run['pupil']].where(g[run['pupil']] > 0)"
+              ".mean(axis=1).where(~lost)  # the eyes' pupils; 0 = lost",
               "        if run.get('tracker'):  # the tracker's own fixations (ID, duration, …)",
               "            gaze[['ch_' + c.lower() for c in run['tracker']]] = "
               "g[run['tracker']].to_numpy()",
@@ -502,8 +504,15 @@ def _gaze_events(recipe: dict) -> tuple[list[str], set]:
     if own:
         L += ["", f"TRACKER_FIXATION_COLUMNS = {C.TRACKER_FIXATION_COLUMNS!r}", ""] + \
             inspect.getsource(C.tracker_fixations).splitlines() + [""]
-    L += ["def detect(gaze):",
-          "    sf = 1 / np.polyfit(np.arange(len(gaze)), gaze['t'], 1)[0]  # sampling rate",
+    rate = info.get("gaze_rate")
+    L += ["def detect(gaze):"]
+    if rate:  # the app's rule (C.checked_rate): the stated rate, unless the timestamps
+        L += ["    sf = 1 / np.median(np.diff(gaze['t']))  # the stated rate, unless the "
+              "timestamps differ by > 10 %",
+              f"    sf = {lit(rate)} if abs({lit(rate)} / sf - 1) <= 0.1 else sf"]
+    else:
+        L += ["    sf = 1 / np.polyfit(np.arange(len(gaze)), gaze['t'], 1)[0]  # sampling rate"]
+    L += [
           "    n = lambda seconds, least=1: max(int(round(seconds * sf)), least)  # → samples",
           "    xy = gaze[['x', 'y']].to_numpy().T",
           "    pg = pm.gaze.from_numpy(time=np.arange(len(gaze)), time_unit='ms', pixel=xy, "

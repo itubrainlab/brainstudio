@@ -78,7 +78,10 @@ coordinates. `uv run brainstudio-demo OUTDIR` writes the demo dataset to a folde
 
 Use the ribbon at the top of the Dataset panel, or the **File** menu:
 
-- **BIDS** opens a dataset folder. Its runs are listed in a tree.
+- **BIDS** opens a dataset folder. Its runs are listed in a tree. When a run has several
+  eye-tracking files (one per eye, and the tracker's own), its gaze comes from the one
+  with the tracker's fixation channels (both eyes, Gazepoint `FPOG…`), else the first
+  eye. Both eyes' pupils are averaged; a lost eye's pupil of 0 counts as missing.
 - **File** opens one file, or **several at once** (see *Several files* below).
 - **Eye data** attaches a separate eye-tracking file to the loaded recording.
 
