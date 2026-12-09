@@ -1180,3 +1180,13 @@ def test_gaze_file_choice_pupils_and_timestamps(tmp_path):
     g = C.gaze_table(np.arange(20) / 100, data, ["bpogx", "bpogy", "lpmm", "rpmm"],
                      (100, 100))
     assert np.allclose(g["pupil"], [3.0, 3.5] * 10)  # the lost eye's 0 left out
+
+
+def test_raw_array_without_mne_init_kwargs(monkeypatch):
+    """In the packaged app MNE cannot find its call arguments (its source paths differ),
+    so ``_init_kwargs`` is None: joining runs must still work."""
+    import mne.io.base as B
+    monkeypatch.setattr(B, "_get_argvalues", lambda: None)
+    info = mne.create_info(["Cz", "Pz"], 100.0, "eeg")
+    raw = C.raw_array(np.zeros((2, 50)), info)
+    assert raw._init_kwargs is None and raw.n_times == 50

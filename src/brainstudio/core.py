@@ -267,7 +267,8 @@ def raw_array(data, info, **kwargs) -> mne.io.RawArray:
     ``_init_kwargs`` (unused by MNE): otherwise every pick, crop or resample of the
     recording keeps the whole original array alive."""
     raw = mne.io.RawArray(data, info, **kwargs)
-    raw._init_kwargs.pop("data", None)
+    if isinstance(getattr(raw, "_init_kwargs", None), dict):  # None in the packaged app:
+        raw._init_kwargs.pop("data", None)  # MNE finds it from its own source paths
     return raw
 
 

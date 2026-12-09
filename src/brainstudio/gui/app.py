@@ -145,6 +145,22 @@ def _stimulus_check(win) -> bool:
         return False
 
 
+def _join_check(out: Path) -> bool:
+    """Two subjects' runs joined into one recording, as BIDS runs loaded together are
+    (the packaged app's paths once broke this, never a single run)."""
+    from .. import session as S
+    from ..demo import write_bids
+    try:
+        write_bids(out / "two", subjects=("01", "02"), stimuli=False)
+        runs = C.scan_bids(out / "two")
+        rec = S.load_step({"kind": "load_bids", "root": str(out / "two"),
+                           "runs": [list(r.key) for r in runs], "screen_size": None})
+        return rec.raw is not None and len(rec.segments) == 2 and rec.has_gaze
+    except Exception as e:  # noqa: BLE001
+        _say(f"join: {e!r}")
+        return False
+
+
 def _self_test(app, win, timeout: float = 300.0) -> int:
     """Load the synthetic demo and run the default preprocessing: 0 if it worked."""
     import time
@@ -169,6 +185,7 @@ def _self_test(app, win, timeout: float = 300.0) -> int:
             "preprocessed": win.pipeline.clean is not None,
             "montage resources": bool(C.layout_montages()),
             "stimuli (images, video)": _stimulus_check(win),
+            "runs of two subjects joined": _join_check(out),
         }
         checks.update(_analysis_checks(win))
         for k, ok in checks.items():
