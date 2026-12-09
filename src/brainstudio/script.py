@@ -351,7 +351,8 @@ def _loading(recipe: dict) -> tuple[list[str], set]:
               "        meta = json.loads(eye.with_name(eye.name.replace('.tsv.gz', '.json'))"
               ".read_text(encoding='utf-8'))",
               "        g = pd.read_csv(eye, sep='\\t', header=None, names=meta['Columns'], "
-              "na_values='n/a').apply(pd.to_numeric, errors='coerce')",
+              "skiprows=int(run.get('header', 0)),",
+              "                        na_values='n/a').apply(pd.to_numeric, errors='coerce')",
               "        start = meta.get('StartTime') or 0",
               "        t = ((g[run['time']] - g[run['time']].iloc[0]) * run.get('time_scale', 1)"
               " + start if run.get('time')",

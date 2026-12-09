@@ -88,14 +88,22 @@ def recording_info(rec, step: dict) -> dict:
                 cols = meta.get("Columns", [])
                 m = C.gaze_columns([c.lower() for c in cols], len(cols))
                 item["eye"] = str(eye.relative_to(root))
+                if C.has_header_row(eye, cols):  # a header line although Columns lists them
+                    item["header"] = True
                 for role in ("x", "y", "valid"):
                     if m.get(role):
                         item[role] = cols[m[role][0]]
-                if m.get("pupil"):  # both eyes' pupils are averaged
+                if m.get("pupil"):  # both eyes' pupils are averaged; the first filled ones
+                    head = pd.read_csv(eye, sep="\t", header=None, names=cols,
+                                       skiprows=1 if C.has_header_row(eye, cols) else 0,
+                                       nrows=20000, na_values=["n/a"])
+                    m["pupil"] = C.choose_pupil(m, head.apply(pd.to_numeric,
+                                                              errors="coerce").to_numpy(float))
                     item["pupil"] = [cols[i] for i in m["pupil"]]
                 item["time"] = C.time_column(cols)  # as the app: its units → seconds
                 if item["time"]:
                     head = pd.read_csv(eye, sep="\t", header=None, names=cols, nrows=2000,
+                                       skiprows=1 if item.get("header") else 0,
                                        na_values=["n/a"], usecols=[item["time"]])
                     rate = meta.get("SamplingFrequency")
                     item["time_scale"] = C.time_scale(
@@ -272,8 +280,11 @@ class Session:
         self.notify("state")
 
     def set_stimuli(self, folder, column, mapping=None, notify=True):
-        """Which stimulus files the markers' ``column`` values show (``mapping``: value →
-        file in ``folder``; None: matched by name)."""
+        """Which stimulus files the markers' ``column`` values show (``column``: one
+        column, or several whose values are joined; ``mapping``: value → file in
+        ``folder``; None: matched by name)."""
+        cols = C.stimulus_columns(column)
+        column = cols[0] if len(cols) == 1 else (cols or None)
         self.stimulus_folder, self.stimulus_column = folder, column
         if folder != getattr(self, "_files_of", None):
             self.stimulus_files, self._files_of = C.stimulus_files(folder), folder

@@ -164,11 +164,18 @@ appears for EEG-only recordings that have stimuli.
 **Stimulus** (Ctrl+I) chooses which event column names the stimulus and maps its values
 to files. The default is the BIDS `stim_file` column when the events have one, else the
 column whose values name the most files. Values are matched to files by path, file name
-or name without extension, so an `image_id` of 82 shows `stimuli/82.png`. Each value can
-be mapped to another file, with a preview, and another folder can be chosen.
+or name without extension, so an `image_id` of 82 shows `stimuli/82.png` and a
+`stim_file` of `../../stim/a.mp4` shows `stim/a.mp4`. Tick **several columns** when
+together they name the file: their values are joined (`P001 · Boxing-v5 · 2`), and the
+file whose name holds them all is matched (`P001_Boxing-v5_trial2.mp4`; a number is not
+matched inside a longer one, so 2 is not 12). Each value can be mapped to another file,
+with a preview, and another folder can be chosen.
 
 Images are shown at their own size in the centre of the screen, and scaled down when
-larger than the screen (as most presentation software shows them). *File ▸ Load one
+larger than the screen (as most presentation software shows them). Tick **Stimulus full
+screen** in the View controls when the task showed them full screen (e.g. small game
+videos): they are then scaled to fill the screen, keeping their aspect ratio. The choice
+is remembered. *File ▸ Load one
 image for the whole recording* puts one picture, e.g. a screenshot, behind the gaze for
 the whole recording. Images: PNG, JPEG, BMP, GIF, TIFF, WebP. Videos: MP4, MOV, AVI,
 MKV, WebM, MPEG (read with PyAV).

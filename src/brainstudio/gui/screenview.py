@@ -60,6 +60,7 @@ class ScreenView(pg.PlotWidget):
         self.aois: dict[str, pg.ROI] = {}
         self.show_scanpath = True
         self.show_heatmap = False
+        self.stimulus_full_screen = False  # scaled to fill the screen, else own size
         self.trail_len = 0.5
         self.set_screen(self.screen)
         self.restyle()
@@ -84,7 +85,8 @@ class ScreenView(pg.PlotWidget):
 
     def set_stimulus(self, img: np.ndarray | None, caption: str = ""):
         """Show ``img`` (rows, cols, [rgb]) where it was on screen: at its own size in the
-        centre, scaled down to fit when larger (see :func:`core.stimulus_rect`)."""
+        centre, scaled down to fit when larger, or filling the screen when
+        ``stimulus_full_screen`` (see :func:`core.stimulus_rect`)."""
         self.caption.setText(caption)
         if img is None:
             if self._shown is not None:
@@ -96,7 +98,14 @@ class ScreenView(pg.PlotWidget):
         self._shown = img
         # image arrays are (rows, cols, [rgb]); ImageItem expects (x, y)
         self.image.setImage(np.swapaxes(img, 0, 1), autoLevels=img.dtype != np.uint8)
-        self.image.setRect(QtCore.QRectF(*C.stimulus_rect(img.shape, self.screen)))
+        self.image.setRect(QtCore.QRectF(*C.stimulus_rect(img.shape, self.screen,
+                                                         self.stimulus_full_screen)))
+
+    def set_stimulus_full_screen(self, on: bool):
+        self.stimulus_full_screen = bool(on)
+        if self._shown is not None:  # the picture on screen, at its new size
+            self.image.setRect(QtCore.QRectF(*C.stimulus_rect(
+                self._shown.shape, self.screen, self.stimulus_full_screen)))
 
     def set_heatmap(self, hm: np.ndarray | None):
         if hm is None or not self.show_heatmap or not np.any(hm):

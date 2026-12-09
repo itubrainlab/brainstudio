@@ -39,18 +39,27 @@ class StimulusDialog(QtWidgets.QDialog):
         form.addRow("Folder", row)
         self.files_note = QtWidgets.QLabel("")
         form.addRow("", self.files_note)
-        self.column = QtWidgets.QComboBox()
-        self.column.addItem("(no stimuli)", None)
+        # the event columns that name the stimulus: one, or several whose values are
+        # joined (subject · game · trial → P001_Boxing-v5_trial1.mp4)
+        self.column = QtWidgets.QListWidget()
+        self.column.setMaximumHeight(110)
+        self.column.setToolTip("Tick the column that names each event's stimulus, or "
+                               "several: their values are then joined, and Match by name "
+                               "finds the file whose name holds them all")
+        chosen = set(C.stimulus_columns(session.stimulus_column))
         for c in table.columns if table is not None else []:
             if c not in NOT_STIMULUS and len(C._marker_values(table, c)):
-                self.column.addItem(c, c)
-        self.column.currentIndexChanged.connect(lambda _: self._fill(auto=True))
-        form.addRow("Event column", self.column)
+                it = QtWidgets.QListWidgetItem(c)
+                it.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled)
+                it.setCheckState(QtCore.Qt.Checked if c in chosen else QtCore.Qt.Unchecked)
+                self.column.addItem(it)
+        self.column.itemChanged.connect(lambda _: self._fill(auto=True))
+        form.addRow("Event columns", self.column)
         lay.addLayout(form)
 
         split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self.table = QtWidgets.QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["value", "events", "stimulus file"])
+        self.table.setHorizontalHeaderLabels(["value(s)", "events", "stimulus file"])
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -77,11 +86,16 @@ class StimulusDialog(QtWidgets.QDialog):
 
         self.files = list(session.stimulus_files)
         self._show_files()
-        i = self.column.findData(session.stimulus_column)
-        self.column.blockSignals(True)
-        self.column.setCurrentIndex(max(i, 0))
-        self.column.blockSignals(False)
         self._fill(auto=False)
+
+    def columns(self) -> list[str]:
+        """The ticked columns, in the table's order."""
+        return [self.column.item(i).text() for i in range(self.column.count())
+                if self.column.item(i).checkState() == QtCore.Qt.Checked]
+
+    def _column_choice(self):
+        cols = self.columns()
+        return cols[0] if len(cols) == 1 else (cols or None)
 
     # ------------------------------------------------------------------ folder
     def _browse(self):
@@ -104,7 +118,7 @@ class StimulusDialog(QtWidgets.QDialog):
     # ------------------------------------------------------------------ mapping
     def _fill(self, auto: bool):
         """One row per value of the column: its events and the file it shows."""
-        col = self.column.currentData()
+        col = self._column_choice()
         vals = C._marker_values(self.ses.event_table, col) if col else None
         counts = vals.value_counts(sort=False) if vals is not None else {}
         keys = sorted(counts.keys(), key=lambda v: (not _is_number(v),
@@ -168,7 +182,7 @@ class StimulusDialog(QtWidgets.QDialog):
     def result_settings(self):
         """(folder, column, mapping) chosen."""
         folder = self.folder.text().strip()
-        return (Path(folder) if folder else None), self.column.currentData(), self.mapping()
+        return (Path(folder) if folder else None), self._column_choice(), self.mapping()
 
     def done(self, r):
         self.reader.close()

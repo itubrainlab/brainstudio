@@ -1190,3 +1190,66 @@ def test_raw_array_without_mne_init_kwargs(monkeypatch):
     info = mne.create_info(["Cz", "Pz"], 100.0, "eeg")
     raw = C.raw_array(np.zeros((2, 50)), info)
     assert raw._init_kwargs is None and raw.n_times == 50
+
+
+def test_stimuli_named_by_several_columns():
+    """Several event columns name a stimulus together: their values are joined, and the
+    file whose path holds them all is matched (a number not inside a longer one)."""
+    files = ["stim/P001_Boxing-v5_trial1.mp4", "stim/P001_Boxing-v5_trial10.mp4",
+             "stim/P002_Boxing-v5_trial1.mp4", "stim/P001_Pong-v5_trial1.mp4"]
+    tab = pd.DataFrame({"onset": [0.0, 5.0, 9.0, 12.0], "duration": [5.0, 4.0, 3.0, 1.0],
+                        "kind": "marker", "name": "game",
+                        "subject": ["P001", "P001", "P002", "P003"],
+                        "game": ["Boxing-v5", "Boxing-v5", "Boxing-v5", "Pong-v5"],
+                        "trial": [1.0, 10.0, 1.0, np.nan]})
+    cols = ["subject", "game", "trial"]
+    keys = C._marker_values(tab, cols)
+    assert list(keys) == ["P001 · Boxing-v5 · 1", "P001 · Boxing-v5 · 10",
+                          "P002 · Boxing-v5 · 1"]  # P003 has no trial: left out
+    m = C.match_stimuli(keys.unique(), files)
+    assert m == {"P001 · Boxing-v5 · 1": files[0], "P001 · Boxing-v5 · 10": files[1],
+                 "P002 · Boxing-v5 · 1": files[2]}
+    st = C.stimulus_timeline(tab, "/data", cols, m, end=20.0)
+    assert list(st["file"]) == files[:3] and list(st["end"]) == [5.0, 9.0, 12.0]
+    assert C.stimulus_columns("stim_file") == ["stim_file"] and C.stimulus_columns(None) == []
+    assert C.match_stimuli(["../../../stim/P001_Pong-v5_trial1.mp4"], files) == {
+        "../../../stim/P001_Pong-v5_trial1.mp4": files[3]}  # a path from the events file
+    ses = S.Session()
+    ses.event_table = tab
+    ses.set_stimuli("/data", ["game"], {"Boxing-v5": files[0]}, notify=False)
+    assert ses.stimulus_column == "game"  # one column stays a plain name
+
+
+def test_stimulus_size_on_screen():
+    """At its own size in the centre (scaled down when larger), or filling the screen
+    with its aspect ratio kept."""
+    assert C.stimulus_rect((210, 160), (1920, 1080)) == (880.0, 435.0, 160.0, 210.0)
+    assert C.stimulus_rect((2160, 3840), (1920, 1080)) == (0.0, 0.0, 1920.0, 1080.0)
+    left, top, w, h = C.stimulus_rect((210, 160), (1920, 1080), full_screen=True)
+    assert (top, h) == (0.0, 1080.0) and abs(w / h - 160 / 210) < 1e-9
+    assert abs(left - (1920 - w) / 2) < 1e-9
+
+
+def test_gaze_file_with_header_and_empty_pupil_columns(tmp_path):
+    """A gaze TSV that repeats its sidecar's Columns as a header line, with empty
+    LPUPILD/RPUPILD next to filled LPD/RPD (a Gazepoint export): the header is skipped
+    (times stay numbers) and the filled pupils are used, not the validity flags."""
+    import gzip
+    import json
+    cols = ["onset", "BPOGX", "BPOGY", "BPOGV", "LPD", "RPD", "LPUPILD", "RPUPILD",
+            "LPUPILV", "RPUPILV"]
+    p = tmp_path / "sub-01_task-x_recording-gaze_physio.tsv.gz"
+    rows = ["\t".join(cols)] + [f"{k / 100:.2f}\t0.5\t0.5\t1\t30\t{30 + k % 2}\t\t\t1\t1"
+                                for k in range(50)]
+    with gzip.open(p, "wt", encoding="utf-8") as fh:
+        fh.write("\n".join(rows) + "\n")
+    p.with_name(p.name.replace(".tsv.gz", ".json")).write_text(
+        json.dumps({"Columns": cols, "SamplingFrequency": 100.0, "PhysioType": "eyetrack"}),
+        encoding="utf-8")
+    assert C.has_header_row(p, cols)
+    g, _ = C.read_bids_eyetrack(p)
+    assert len(g) == 50 and np.isfinite(g["t"]).all() and g["t"].iloc[1] == 0.01
+    assert np.allclose(g["pupil"], [30.0, 30.5] * 25)
+    m = C.gaze_columns([c.lower() for c in cols], len(cols))
+    assert [cols[i] for i in m["pupil"]] == ["LPUPILD", "RPUPILD"]  # by name …
+    assert [cols[i] for g_ in m["pupils"] for i in g_] == ["LPUPILD", "RPUPILD", "LPD", "RPD"]

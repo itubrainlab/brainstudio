@@ -252,14 +252,35 @@ def gaze_columns(labels: list[str], n_cols: int | None = None) -> dict[str, list
               r"x.*(gaze|por)", r"(^|_)x(_|$)", r"\bx\b", r"x")
     iy = pick(r"^(gaze|por)?[_ ]?y$", r"^bpogy$", r"pogy$", r"y_?pos|pos_?y", r"(gaze|por|pos).*y",
               r"y.*(gaze|por)", r"(^|_)y(_|$)", r"\by\b", r"y")
-    ip = pick(r"pupil", r"diam", r"^[lr]pmm$", r"^[lr]pd$", r"area")
+    flag = r"(v|valid|_ok)$"  # validity flags (LPUPILV, pupil_valid) are not diameters
+    pupils = [[i for i, lab in enumerate(labels) if re.search(pat, lab, re.I)
+               and not re.search(flag, lab)]
+              for pat in PUPIL_PATTERNS]
+    pupils = [g for g in pupils if g]
+    ip = pupils[0] if pupils else []
     not_screen = r"pupil|diam|3d|eye_?pos|_z"
     ix = [i for i in ix if not re.search(not_screen, labels[i])] or ix
     iy = [i for i in iy if not re.search(not_screen, labels[i])] or iy
     if (not ix or not iy) and (n_cols if n_cols is not None else len(labels)) >= 2:
         ix, iy = [0], [1]
     iv = pick(r"^" + re.escape(labels[ix[0]][:-1]) + r"v$", r"valid") if ix else []
-    return {"x": ix, "y": iy, "pupil": ip, "valid": iv[:1]}
+    return {"x": ix, "y": iy, "pupil": ip, "valid": iv[:1], "pupils": pupils}
+
+
+#: names of pupil columns, in order of preference
+PUPIL_PATTERNS = (r"pupil", r"diam", r"^[lr]pmm$", r"^[lr]pd$", r"area")
+
+
+def choose_pupil(m: dict, data) -> list[int]:
+    """The first pupil columns (``gaze_columns``' candidates, in order) holding any
+    diameter above 0 in ``data`` (rows × columns): an eye tracker may leave some empty,
+    e.g. a Gazepoint's LPUPILD next to a filled LPD."""
+    data = np.asarray(data, float)
+    for grp in m.get("pupils") or ([m["pupil"]] if m.get("pupil") else []):
+        with np.errstate(invalid="ignore"):
+            if np.any(data[:, grp] > 0):
+                return list(grp)
+    return list(m.get("pupil") or [])
 
 
 def raw_array(data, info, **kwargs) -> mne.io.RawArray:
@@ -289,7 +310,9 @@ def gaze_table(times, data, labels, screen=(1920, 1080), label="gaze", sfreq=Non
     (``ch_`` + lower-case name, :data:`TRACKER_FIXATION_COLUMNS`)."""
     data = np.asarray(data, float)
     labels = [lab.lower() for lab in labels]
-    m = mapping or gaze_columns(labels, data.shape[1])
+    m = dict(mapping or gaze_columns(labels, data.shape[1]))
+    if not mapping:
+        m["pupil"] = choose_pupil(m, data)
     if not m.get("x") or not m.get("y"):
         raise ValueError(f"Cannot identify gaze x/y channels in {labels}")
 
@@ -550,7 +573,8 @@ def read_xdf(path, screen=(1920, 1080), roles=None, options=None):
         labels = [c["label"] for c in stream_channels(gz)]
         cols = options.get(stream_key(gz), {}).get("columns")
         mapping = {r: [k for k, c in enumerate(cols) if c == r]
-                   for r in ("x", "y", "pupil", "valid")} if cols else None
+                   for r in ("x", "y", "pupil", "valid")} if cols else \
+            gaze_columns(labels, len(labels))  # by name, as the exported script decides
         gaze = gaze_table(ts + shift.get(id(gz), 0.0) - t0,
                           numeric_samples(gz["time_series"], idx), labels, screen,
                           stream_field(gz, "name") or "gaze", inf.get("srate"), mapping)
@@ -793,6 +817,19 @@ def bids_events(path) -> pd.DataFrame:
     return out[np.isfinite(out["onset"])].reset_index(drop=True)
 
 
+def has_header_row(path, columns) -> bool:
+    """True when a TSV whose JSON lists its ``Columns`` (so, in BIDS, without a header)
+    still starts with them as a header line."""
+    import gzip
+    opener = gzip.open if str(path).endswith(".gz") else open
+    try:
+        with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+            first = fh.readline().rstrip("\r\n").split("\t")
+    except OSError:
+        return False
+    return [c.strip().lower() for c in first] == [str(c).strip().lower() for c in columns]
+
+
 def time_column(labels) -> str | None:
     """An eye-tracking file's timestamp column: onset, timestamp, time or eye_timestamp."""
     return next((c for name in ("onset", "timestamp", "time", "eye_timestamp")
@@ -822,6 +859,7 @@ def read_bids_eyetrack(path, eeg_meta=None, screen=None):
     meta = {**(eeg_meta or {}), **sidecar(path)}
     cols = meta.get("Columns")
     df = pd.read_csv(path, sep="\t", header=None if cols else "infer", names=cols,
+                     skiprows=1 if cols and has_header_row(path, cols) else 0,
                      na_values=["n/a", "."]).apply(pd.to_numeric, errors="coerce")
     sfreq = float(meta["SamplingFrequency"]) if meta.get("SamplingFrequency") not in (
         None, "n/a") else None
@@ -852,6 +890,7 @@ def read_bids_eyetrack(path, eeg_meta=None, screen=None):
     if ev_path != path and ev_path.exists():
         ev_cols = sidecar(ev_path).get("Columns")
         ev = pd.read_csv(ev_path, sep="\t", header=None if ev_cols else "infer", names=ev_cols,
+                         skiprows=1 if ev_cols and has_header_row(ev_path, ev_cols) else 0,
                          na_values=["n/a"])
         desc_col = next((c for c in ("message", "trial_type", "value") if c in ev), None)
         if "onset" in ev and desc_col:
@@ -1612,26 +1651,69 @@ def stimulus_files(folder) -> list[str]:
                   if p.is_file() and p.suffix.lower() in STIMULUS_IMAGES + STIMULUS_VIDEOS)
 
 
+#: joins the values of several stimulus columns into one key ("P001 · Boxing-v5 · 2")
+KEY_JOIN = " · "
+
+
+def stimulus_columns(column) -> list[str]:
+    """A stimulus column choice (one name, several, or none) as a list."""
+    if not column:
+        return []
+    return [column] if isinstance(column, str) else [c for c in column if c]
+
+
 def _marker_values(table, column) -> pd.Series:
-    """The values of an event column on the markers ("" where empty)."""
-    if table is None or column not in table:
+    """The values of an event column on the markers (empty ones left out). With several
+    columns, each marker's values joined by :data:`KEY_JOIN`; markers missing one of
+    them are left out."""
+    cols = stimulus_columns(column)
+    if table is None or not cols or any(c not in table for c in cols):
         return pd.Series(dtype=str)
-    v = table.loc[table["kind"] == "marker", column]
+    if len(cols) > 1:
+        parts = [_marker_values(table, c) for c in cols]
+        both = parts[0].index
+        for v in parts[1:]:
+            both = both.intersection(v.index)
+        return pd.Series([KEY_JOIN.join(v[i] for v in parts) for i in both], index=both,
+                         dtype=object)
+    v = table.loc[table["kind"] == "marker", cols[0]]
     if pd.api.types.is_numeric_dtype(v):  # 82.0 → "82", as in a file name
         v = v.dropna().map(lambda x: f"{x:g}" if float(x).is_integer() else str(x))
     v = v.astype(str).str.strip()
     return v[~v.isin(["", "n/a", "nan", "None", "<NA>"])]
 
 
+def _contains_value(path: str, value: str) -> bool:
+    """``value`` in ``path`` (ignoring case), a number not touching other digits: "1"
+    is in "trial1" but not in "trial10" or "P001"."""
+    v = re.escape(value.lower())
+    return re.search((r"(?<!\d)" if value[:1].isdigit() else "") + v
+                     + (r"(?!\d)" if value[-1:].isdigit() else ""), path.lower()) is not None
+
+
 def match_stimuli(values, files) -> dict[str, str]:
     """Each event value → the stimulus file it names: the same path, file name or name
-    without extension (ignoring case); values that match no file are left out."""
-    keys = {}
+    without extension (ignoring case), also when the value is a path elsewhere
+    (BIDS ``stim_file`` relative to the events file). A value joined from several columns (with
+    :data:`KEY_JOIN`) names the file whose path holds every part, the shortest when
+    several do. Values that match no file are left out."""
+    keys, out = {}, {}
     for f in files:
         for k in (f, Path(f).name, Path(f).stem):
             keys.setdefault(k.lower(), f)
-    return {v: keys[str(v).strip().lower()] for v in values
-            if str(v).strip().lower() in keys}
+    for v in values:
+        s = str(v).strip()
+        if KEY_JOIN in s:
+            parts = [x for x in s.split(KEY_JOIN) if x]
+            hits = [f for f in files if all(_contains_value(f, x) for x in parts)]
+            if hits:
+                out[v] = min(hits, key=lambda f: (len(f), f))
+        else:  # the value, else its file name or stem ("../../stim/a.mp4" → a.mp4)
+            hit = next((keys[k.lower()] for k in (s, Path(s).name, Path(s).stem)
+                        if k and k.lower() in keys), None)
+            if hit is not None:
+                out[v] = hit
+    return out
 
 
 def guess_stimulus_column(table, files) -> str | None:
@@ -1654,8 +1736,8 @@ def guess_stimulus_column(table, files) -> str | None:
 
 def stimulus_timeline(table, folder, column="stim_file", mapping=None, end=None,
                       segments=None) -> pd.DataFrame:
-    """The stimuli shown during the recording: the markers whose ``column`` value maps to
-    a file of ``folder`` (``mapping``: value → file; default :func:`match_stimuli`), with
+    """The stimuli shown during the recording: the markers whose ``column`` value (or
+    values of several columns, joined) maps to a file of ``folder`` (``mapping``: value → file; default :func:`match_stimuli`), with
     the event's onset. A stimulus lasts its event's duration, else until the next one, at
     most to the end of its run (``segments``) or of the recording (``end``). Returns onset,
     end, path, kind (image / video), file and value."""
@@ -1694,11 +1776,14 @@ def stimulus_at(stimuli: pd.DataFrame, t: float):
     return stimuli.iloc[k] if k >= 0 and t < stimuli["end"].iloc[k] else None
 
 
-def stimulus_rect(shape, screen) -> tuple[float, float, float, float]:
+def stimulus_rect(shape, screen, full_screen: bool = False) -> tuple[float, float, float, float]:
     """Where an image of ``shape`` (rows, cols) is shown on the screen (left, top, width,
-    height, px): at its own size in the centre, scaled down to fit when it is larger."""
+    height, px): at its own size in the centre, scaled down to fit when it is larger;
+    ``full_screen``: scaled up or down to fill the screen, keeping its aspect ratio."""
     h, w = shape[:2]
-    scale = min(1.0, screen[0] / w, screen[1] / h)
+    scale = min(screen[0] / w, screen[1] / h)
+    if not full_screen:
+        scale = min(1.0, scale)
     return ((screen[0] - w * scale) / 2, (screen[1] - h * scale) / 2, w * scale, h * scale)
 
 

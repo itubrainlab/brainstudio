@@ -427,6 +427,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_heat = QtWidgets.QCheckBox("Fixation heatmap")
         self.cb_heat.toggled.connect(self._heat_toggled)
         f.addRow(self.cb_heat)
+        self.cb_stim_full = QtWidgets.QCheckBox("Stimulus full screen")
+        self.cb_stim_full.setToolTip("Scale images and videos up (or down) to fill the "
+                                     "screen, keeping their aspect ratio, as when the task "
+                                     "showed them full screen; else at their own size in "
+                                     "the centre")
+        prefs = QtCore.QSettings("brAInStudio", "brAInStudio")
+        self.cb_stim_full.setChecked(prefs.value("stimulus_full_screen", False, type=bool))
+        self.screen.set_stimulus_full_screen(self.cb_stim_full.isChecked())
+        self.cb_stim_full.toggled.connect(self._stim_full_toggled)
+        f.addRow(self.cb_stim_full)
         self.trail = _spin(0, 10, 0.5, 0.1, 2, " s")
         self.trail.valueChanged.connect(self._trail_changed)
         f.addRow("Gaze trail", self.trail)
@@ -1558,6 +1568,10 @@ class MainWindow(QtWidgets.QMainWindow):
         t0, t1 = self.eeg_plot.window()
         self.eeg_plot._update_overlays(t0, t1)
         self.gaze_plot._update_overlays(t0, t1)
+
+    def _stim_full_toggled(self, on):
+        QtCore.QSettings("brAInStudio", "brAInStudio").setValue("stimulus_full_screen", on)
+        self.screen.set_stimulus_full_screen(on)
 
     def _scan_toggled(self, on):
         self.screen.show_scanpath = on
