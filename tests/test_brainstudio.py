@@ -1253,3 +1253,24 @@ def test_gaze_file_with_header_and_empty_pupil_columns(tmp_path):
     m = C.gaze_columns([c.lower() for c in cols], len(cols))
     assert [cols[i] for i in m["pupil"]] == ["LPUPILD", "RPUPILD"]  # by name …
     assert [cols[i] for g_ in m["pupils"] for i in g_] == ["LPUPILD", "RPUPILD", "LPD", "RPD"]
+
+
+def test_indices_use_the_band_power_epochs(tmp_path):
+    """Indices come from the band-power result's own epochs: rebuilding the epochs later
+    (e.g. fewer of them) no longer breaks them."""
+    from brainstudio import io as bio
+    from brainstudio.demo import write_bids
+    write_bids(tmp_path / "bids", subjects=("01",), stimuli=False)
+    rec = bio.load_bids_run(tmp_path / "bids", bio.scan_bids(tmp_path / "bids")[0])
+    gev = S.detect_gaze_events(rec.gaze, C.DetectionParams())
+    table = S.event_table(rec, gev, None)
+    stim = table[table["name"] == "stimulus"]
+    st = C.EpochSettings(-0.2, 0.8, None, autoreject=False)
+    eps, _ = C.build_group_epochs(rec.raw, {"stim": stim}, st)
+    spec = C.BandPowerSpec(["stim"], {"alpha": (8.0, 12.0), "theta": (4.0, 8.0)}, 0.0, 0.8)
+    bp = C.run_bandpower(eps, rec.raw, table, spec)
+    fewer, _ = C.build_group_epochs(rec.raw, {"stim": stim.iloc[:5]}, st)  # rebuilt later
+    ispec = C.IndicesSpec({}, ["fixation duration"])
+    res = C.run_indices(bp, fewer, rec.gaze, gev, ispec)
+    assert len(res["per_epoch"]) == len(eps["stim"]) > 5
+    assert np.allclose(res["per_epoch"]["onset"], eps["stim"].metadata["onset"])

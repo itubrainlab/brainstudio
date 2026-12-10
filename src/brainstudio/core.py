@@ -3839,7 +3839,10 @@ def run_bandpower(epochs: dict, raw, table, spec: BandPowerSpec) -> dict:
     eps = {g: reference_epochs(epochs[g], ref) for g in spec.groups}
     out = {"bp": {}, "ref": {}, "sd": {}, "norm": {}, "bands": s.bands, "mode": mode,
            "roi": list(spec.roi) or ch, "base": base, "settings": s, "reference": ref,
-           "reference_label": ref_label, "spec": spec, "notes": []}
+           "reference_label": ref_label, "spec": spec, "notes": [], "ch_names": ch,
+           # the epochs it was computed on (indices use these, whatever is built later)
+           "onsets": {g: epochs[g].metadata["onset"].to_numpy(float) for g in spec.groups},
+           "spans": {g: (epochs[g].tmin, epochs[g].tmax) for g in spec.groups}}
     seg = min(s.tmax, first.tmax) - max(s.tmin, first.tmin)
     if base is not None:
         base_bp, owner = baseline_band_power(raw, base, s, ch, seg, ref=ref)
@@ -3916,13 +3919,19 @@ class IndicesSpec:
 
 
 def run_indices(bp: dict, epochs: dict, gaze, gaze_events, spec: IndicesSpec) -> dict:
-    """Cognitive indices per epoch from the band-power result, plus eye metrics."""
+    """Cognitive indices per epoch from the band-power result, plus eye metrics, on the
+    epochs that band power was computed on (``epochs`` only for older results)."""
     s, per, notes = bp["settings"], [], []
     for g, b in bp["bp"].items():
-        ep, on = epochs[g], epochs[g].metadata["onset"].to_numpy(float)
-        df, n = eeg_indices(b, list(ep.ch_names), bp["bands"], spec.rois, bp["ref"][g])
+        if "onsets" in bp:
+            on, (t0, t1), ch = bp["onsets"][g], bp["spans"][g], bp["ch_names"]
+        else:
+            ep = epochs[g]
+            on, (t0, t1), ch = ep.metadata["onset"].to_numpy(float), (ep.tmin, ep.tmax), \
+                list(ep.ch_names)
+        df, n = eeg_indices(b, ch, bp["bands"], spec.rois, bp["ref"][g])
         notes += [x for x in n if x not in notes]
-        gm = gaze_metrics(on, max(s.tmin, ep.tmin), min(s.tmax, ep.tmax), gaze, gaze_events)
+        gm = gaze_metrics(on, max(s.tmin, t0), min(s.tmax, t1), gaze, gaze_events)
         per.append(pd.concat([df, gm], axis=1).assign(group=g, onset=on))
     per = pd.concat(per, ignore_index=True)
     per = per[["group", "onset"] + [c for c in per.columns if c not in ("group", "onset")]]
